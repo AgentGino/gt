@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -231,8 +232,8 @@ func Branch() BranchInfo {
 	if out, err := cmd.Output(); err == nil {
 		parts := strings.Fields(strings.TrimSpace(string(out)))
 		if len(parts) == 2 {
-			fmt.Sscanf(parts[0], "%d", &info.Ahead)
-			fmt.Sscanf(parts[1], "%d", &info.Behind)
+			info.Ahead, _ = strconv.Atoi(parts[0])
+			info.Behind, _ = strconv.Atoi(parts[1])
 		}
 	}
 
@@ -331,7 +332,7 @@ func HasGhCLI() bool {
 // CreateGhRepo creates a GitHub repo using the gh CLI.
 // Returns the SSH URL of the created repo.
 func CreateGhRepo(name string, private bool) (string, error) {
-	args := []string{"repo", "create", name, "--confirm"}
+	args := []string{"repo", "create", name}
 	if private {
 		args = append(args, "--private")
 	} else {
@@ -344,21 +345,35 @@ func CreateGhRepo(name string, private bool) (string, error) {
 		return "", fmt.Errorf("gh repo create: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 
-	// gh repo create prints the URL on success
-	url := strings.TrimSpace(string(out))
-	if url == "" {
-		// fallback: build the SSH URL from the name
-		if !strings.Contains(name, "/") {
-			user, _ := GhUser()
-			if user != "" {
-				url = fmt.Sprintf("git@github.com:%s/%s.git", user, name)
-			}
-		} else {
-			url = fmt.Sprintf("git@github.com:%s.git", name)
+	// gh prints the HTTPS URL like https://github.com/user/repo
+	// extract it and convert to SSH
+	raw := strings.TrimSpace(string(out))
+
+	// find the URL in the output (may have extra text around it)
+	var httpsURL string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "https://github.com/") {
+			httpsURL = line
+			break
 		}
 	}
 
-	return url, nil
+	if httpsURL != "" {
+		// https://github.com/user/repo -> git@github.com:user/repo.git
+		path := strings.TrimPrefix(httpsURL, "https://github.com/")
+		path = strings.TrimSuffix(path, ".git")
+		return fmt.Sprintf("git@github.com:%s.git", path), nil
+	}
+
+	// fallback: build SSH URL from the name
+	if !strings.Contains(name, "/") {
+		user, _ := GhUser()
+		if user != "" {
+			return fmt.Sprintf("git@github.com:%s/%s.git", user, name), nil
+		}
+	}
+	return fmt.Sprintf("git@github.com:%s.git", name), nil
 }
 
 // GhUser returns the authenticated GitHub username.
@@ -418,4 +433,85 @@ func ListProjectFiles() []string {
 		return nil
 	})
 	return files
+}
+
+// ── gh CLI checks ───────────────────────────────────────────────────────
+
+// IsGhInstalled checks if the gh CLI binary is on PATH.
+func IsGhInstalled() bool {
+	_, err := exec.LookPath("gh")
+	return err == nil
+}
+
+// IsGhAuthenticated checks if gh is logged in.
+func IsGhAuthenticated() bool {
+	cmd := exec.Command("gh", "auth", "status")
+	return cmd.Run() == nil
+}
+
+// GhStatus returns a human-readable gh CLI status.
+// Returns ("ok", nil) if installed and authenticated.
+// Returns (reason, nil) if not installed or not authenticated.
+func GhStatus() (string, error) {
+	if !IsGhInstalled() {
+		return "not_installed", nil
+	}
+	if !IsGhAuthenticated() {
+		return "not_authenticated", nil
+	}
+	return "ok", nil
+}
+
+// ── push ────────────────────────────────────────────────────────────────
+
+// Push pushes the current branch to origin. If setUpstream is true, it sets
+// the upstream tracking reference (for first push of a new branch).
+func Push(setUpstream bool) error {
+	root := RepoRoot()
+	branch := Branch()
+
+	args := []string{"push"}
+	if setUpstream {
+		args = append(args, "-u", "origin", branch.Name)
+	}
+
+	cmd := exec.Command("git", args...)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git push: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+// CreateBranchAndPush creates a new branch from the current HEAD, switches
+// to it, and pushes it to origin with upstream tracking.
+func CreateBranchAndPush(branchName string) error {
+	root := RepoRoot()
+
+	// create and switch to new branch
+	cmd := exec.Command("git", "checkout", "-b", branchName)
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git checkout -b: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+
+	// push with upstream
+	cmd = exec.Command("git", "push", "-u", "origin", branchName)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git push: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+// CurrentBranchName returns just the current branch name.
+func CurrentBranchName() string {
+	cmd := exec.Command("git", "branch", "--show-current")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
