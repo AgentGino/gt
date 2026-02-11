@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
@@ -46,6 +47,10 @@ func setupCmd() *cobra.Command {
 			var apiKey string
 			if _, err := fmt.Scanln(&apiKey); err != nil {
 				return fmt.Errorf("reading api key: %w", err)
+			}
+			apiKey = strings.TrimSpace(apiKey)
+			if len(apiKey) < 8 {
+				return fmt.Errorf("api key too short — check your OpenRouter dashboard for the full key")
 			}
 			cfg.APIKey = apiKey
 
@@ -204,6 +209,9 @@ func statusCmd() *cobra.Command {
 			if len(changes) == 0 && !watchMode {
 				fmt.Println("Nothing to commit, working tree clean.")
 				return nil
+			}
+			if len(changes) == 0 && watchMode {
+				fmt.Println("Working tree clean — watching for changes...")
 			}
 
 			client := ai.NewClient(cfg.APIKey, cfg.Model)
