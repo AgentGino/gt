@@ -51,18 +51,31 @@ func Status() ([]FileChange, error) {
 			continue
 		}
 
-		status := strings.TrimSpace(line[:2])
-		pathPart := line[3:]
+		// porcelain v1 format: XY<space>PATH
+		// XY = columns 0,1 (index status, worktree status)
+		// column 2 = always a space separator
+		// column 3+ = file path
+		//
+		// however, to be safe against edge cases, find the path by
+		// looking for the first non-space character after the 2-char status.
+		status := line[:2]
+		rest := line[2:]
+		pathPart := strings.TrimLeft(rest, " ")
+
+		statusClean := strings.TrimSpace(status)
+		if statusClean == "" || pathPart == "" {
+			continue
+		}
 
 		// handle renamed/copied: "R  old -> new" or "C  old -> new"
-		if status == "R" || status == "C" || strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+		if strings.HasPrefix(statusClean, "R") || strings.HasPrefix(statusClean, "C") {
 			parts := strings.SplitN(pathPart, " -> ", 2)
 			if len(parts) == 2 {
 				pathPart = parts[1]
 			}
 		}
 
-		// git quotes paths with special chars / spaces: "dir/\"file name\".go"
+		// git quotes paths with special chars / spaces
 		pathPart = unquoteGitPath(pathPart)
 		pathPart = strings.TrimSpace(pathPart)
 
@@ -72,7 +85,7 @@ func Status() ([]FileChange, error) {
 
 		changes = append(changes, FileChange{
 			Path:   pathPart,
-			Status: status,
+			Status: statusClean,
 		})
 	}
 
@@ -97,8 +110,11 @@ func unquoteGitPath(p string) string {
 // Diff returns the diff for a given file path.
 // Handles tracked (modified/staged) and untracked files, including those in subdirs.
 func Diff(path string) (string, error) {
+	root := RepoRoot()
+
 	// 1. try unstaged diff for tracked files
 	cmd := exec.Command("git", "diff", "--", path)
+	cmd.Dir = root
 	out, err := cmd.Output()
 	if err == nil && len(out) > 0 {
 		return string(out), nil
@@ -106,6 +122,7 @@ func Diff(path string) (string, error) {
 
 	// 2. try staged (cached) diff
 	cmd = exec.Command("git", "diff", "--cached", "--", path)
+	cmd.Dir = root
 	out, err = cmd.Output()
 	if err == nil && len(out) > 0 {
 		return string(out), nil
@@ -113,6 +130,7 @@ func Diff(path string) (string, error) {
 
 	// 3. untracked file — use --no-index against /dev/null
 	cmd = exec.Command("git", "diff", "--no-index", "--", "/dev/null", path)
+	cmd.Dir = root
 	out, err = cmd.Output()
 	if err != nil {
 		// exit code 1 is normal for --no-index when files differ
@@ -222,8 +240,10 @@ func Branch() BranchInfo {
 }
 
 func Add(paths ...string) error {
-	args := append([]string{"add"}, paths...)
+	root := RepoRoot()
+	args := append([]string{"add", "--"}, paths...)
 	cmd := exec.Command("git", args...)
+	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git add: %s: %w", string(out), err)
 	}
@@ -231,7 +251,9 @@ func Add(paths ...string) error {
 }
 
 func Commit(message string) error {
+	root := RepoRoot()
 	cmd := exec.Command("git", "commit", "-m", message)
+	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git commit: %s: %w", string(out), err)
 	}
@@ -262,6 +284,91 @@ func StatusLabel(status string) string {
 	default:
 		return status
 	}
+}
+
+// InitRepo runs git init in the current directory if not already a repo.
+func InitRepo() error {
+	if IsRepo() {
+		return nil
+	}
+	cmd := exec.Command("git", "init")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git init: %s: %w", string(out), err)
+	}
+	return nil
+}
+
+// HasRemote checks if a remote with the given name exists.
+func HasRemote(name string) bool {
+	cmd := exec.Command("git", "remote", "get-url", name)
+	return cmd.Run() == nil
+}
+
+// AddRemote adds a remote with the given name and URL.
+func AddRemote(name, url string) error {
+	cmd := exec.Command("git", "remote", "add", name, url)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git remote add: %s: %w", string(out), err)
+	}
+	return nil
+}
+
+// SetRemoteURL updates an existing remote's URL.
+func SetRemoteURL(name, url string) error {
+	cmd := exec.Command("git", "remote", "set-url", name, url)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git remote set-url: %s: %w", string(out), err)
+	}
+	return nil
+}
+
+// HasGhCLI checks if the GitHub CLI is installed and authenticated.
+func HasGhCLI() bool {
+	cmd := exec.Command("gh", "auth", "status")
+	return cmd.Run() == nil
+}
+
+// CreateGhRepo creates a GitHub repo using the gh CLI.
+// Returns the SSH URL of the created repo.
+func CreateGhRepo(name string, private bool) (string, error) {
+	args := []string{"repo", "create", name, "--confirm"}
+	if private {
+		args = append(args, "--private")
+	} else {
+		args = append(args, "--public")
+	}
+
+	cmd := exec.Command("gh", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("gh repo create: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+
+	// gh repo create prints the URL on success
+	url := strings.TrimSpace(string(out))
+	if url == "" {
+		// fallback: build the SSH URL from the name
+		if !strings.Contains(name, "/") {
+			user, _ := GhUser()
+			if user != "" {
+				url = fmt.Sprintf("git@github.com:%s/%s.git", user, name)
+			}
+		} else {
+			url = fmt.Sprintf("git@github.com:%s.git", name)
+		}
+	}
+
+	return url, nil
+}
+
+// GhUser returns the authenticated GitHub username.
+func GhUser() (string, error) {
+	cmd := exec.Command("gh", "api", "user", "--jq", ".login")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("getting gh user: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // HasGitignore checks if a .gitignore file exists at the repo root.
