@@ -1,0 +1,227 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const baseURL = "https://openrouter.ai/api/v1"
+
+type Client struct {
+	apiKey     string
+	model      string
+	httpClient *http.Client
+}
+
+func NewClient(apiKey, model string) *Client {
+	return &Client{
+		apiKey: apiKey,
+		model:  model,
+		httpClient: &http.Client{
+			// no global timeout -- we use per-request context deadlines
+			Transport: &http.Transport{
+				MaxIdleConns:        20,
+				MaxIdleConnsPerHost: 10,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
+	}
+}
+
+type Model struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type modelsResponse struct {
+	Data []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"data"`
+}
+
+func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetching models: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("openrouter api error (%d): %s", resp.StatusCode, string(body))
+	}
+
+	var mr modelsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&mr); err != nil {
+		return nil, fmt.Errorf("decoding models: %w", err)
+	}
+
+	models := make([]Model, 0, len(mr.Data))
+	for _, m := range mr.Data {
+		models = append(models, Model{ID: m.ID, Name: m.Name})
+	}
+	return models, nil
+}
+
+type chatRequest struct {
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+}
+
+// complete sends a chat completion request with the given timeout.
+func (c *Client) complete(ctx context.Context, timeout time.Duration, messages []chatMessage) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	body := chatRequest{
+		Model:    c.model,
+		Messages: messages,
+	}
+
+	jsonBody, err := json.Marshal(body)
+	if err != nil {
+		return "", fmt.Errorf("marshaling request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(jsonBody))
+	if err != nil {
+		return "", fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("request timed out after %s", timeout)
+		}
+		return "", fmt.Errorf("calling openrouter: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", fmt.Errorf("rate limited by openrouter — try again in a few seconds")
+	}
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("openrouter api error (%d): %s", resp.StatusCode, string(respBody))
+	}
+
+	var cr chatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+		return "", fmt.Errorf("decoding response: %w", err)
+	}
+
+	if len(cr.Choices) == 0 {
+		return "", fmt.Errorf("no response from model")
+	}
+
+	return cr.Choices[0].Message.Content, nil
+}
+
+func (c *Client) GenerateCommitMessage(ctx context.Context, filename, diff string) (string, error) {
+	messages := []chatMessage{
+		{
+			Role: "system",
+			Content: `You write git commit messages by reading diffs carefully.
+
+FORMAT: type(scope): description
+
+TYPES: feat fix refactor docs style test chore perf ci build
+
+RULES:
+1. Read the diff line by line. Identify what SPECIFICALLY changed — new functions, fixed bugs, renamed variables, changed logic, added fields, etc.
+2. scope = the most specific module/component name (e.g., "auth", "parser", "db", "config"), NOT the full path, NOT the filename
+3. description = what the change DOES, not what the file IS. Be specific about the actual code change.
+4. Lowercase, imperative mood, no period, max 60 chars
+5. Output ONLY the message. No quotes, backticks, explanation, or preamble.
+
+BAD (too vague — just restates the filename):
+- feat(ai): add openrouter api client
+- feat(config): add yaml config load and save
+- feat(git): add git repo status and diff utilities
+- chore(deps): add go.sum
+
+GOOD (describes what the code actually does):
+- feat(ai): implement chat completion with retry and timeout
+- feat(config): persist api key and model to ~/.gt.yaml
+- feat(git): parse porcelain status with subdir expansion
+- chore(deps): pin fsnotify v1.9.0 and bubbletea v1.3.10
+- fix(parser): handle quoted paths with spaces in git output
+- refactor(tui): extract row rendering into separate method
+- feat(watcher): debounce fs events at 500ms intervals`,
+		},
+		{
+			Role:    "user",
+			Content: fmt.Sprintf("File: %s\n\nDiff:\n%s", filename, diff),
+		},
+	}
+
+	return c.complete(ctx, 2*time.Minute, messages)
+}
+
+func (c *Client) GenerateGitignore(ctx context.Context, files []string) (string, error) {
+	fileList := strings.Join(files, "\n")
+
+	messages := []chatMessage{
+		{
+			Role: "system",
+			Content: `You are a senior developer generating .gitignore files.
+
+Rules:
+- Analyze the file listing to detect the project type(s): Go, Python, Node.js, Rust, Java, etc.
+- Include OS-specific ignores (macOS .DS_Store, Windows Thumbs.db, Linux *~)
+- Include IDE ignores (JetBrains .idea/, VS Code .vscode/, Vim *.swp)
+- Include language/framework-specific ignores (node_modules/, __pycache__/, vendor/, target/, etc.)
+- Include build artifacts, binaries, coverage reports, env files
+- Add section comments (# OS, # IDE, # Go, # Dependencies, etc.)
+- Output ONLY the .gitignore content — no markdown fences, no explanation`,
+		},
+		{
+			Role:    "user",
+			Content: fmt.Sprintf("Here are the files in my project:\n\n%s", fileList),
+		},
+	}
+
+	content, err := c.complete(ctx, 2*time.Minute, messages)
+	if err != nil {
+		return "", err
+	}
+
+	content = strings.TrimSpace(content)
+	content = strings.TrimPrefix(content, "```gitignore")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimSpace(content)
+
+	return content + "\n", nil
+}
