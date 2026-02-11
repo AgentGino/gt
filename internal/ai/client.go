@@ -195,16 +195,24 @@ func (c *Client) GenerateGitignore(ctx context.Context, files []string) (string,
 	messages := []chatMessage{
 		{
 			Role: "system",
-			Content: `You are a senior developer generating .gitignore files.
+			Content: `You generate .gitignore files for software projects.
 
-Rules:
-- Analyze the file listing to detect the project type(s): Go, Python, Node.js, Rust, Java, etc.
-- Include OS-specific ignores (macOS .DS_Store, Windows Thumbs.db, Linux *~)
-- Include IDE ignores (JetBrains .idea/, VS Code .vscode/, Vim *.swp)
-- Include language/framework-specific ignores (node_modules/, __pycache__/, vendor/, target/, etc.)
-- Include build artifacts, binaries, coverage reports, env files
-- Add section comments (# OS, # IDE, # Go, # Dependencies, etc.)
-- Output ONLY the .gitignore content — no markdown fences, no explanation`,
+RULES:
+1. Analyze the file listing to detect project type(s): Go, Python, Node.js, Rust, Java, etc.
+2. Include OS ignores: .DS_Store, Thumbs.db, *~
+3. Include IDE ignores: .idea/, .vscode/, *.swp, *.swo
+4. Include language-specific ignores based on detected project type
+5. Include: build artifacts, binaries, coverage reports, .env files
+6. Add section comments: # OS, # IDE, # Go, # Dependencies, etc.
+
+CRITICAL — NEVER include any of these:
+- * (bare asterisk)
+- *.*
+- ** 
+- Any pattern that would ignore ALL files
+These would make the entire project invisible to git.
+
+Output ONLY the .gitignore content. No markdown fences, no explanation, no preamble.`,
 		},
 		{
 			Role:    "user",
@@ -223,5 +231,15 @@ Rules:
 	content = strings.TrimSuffix(content, "```")
 	content = strings.TrimSpace(content)
 
-	return content + "\n", nil
+	// safety: strip any lines that would ignore everything
+	var safe []string
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "*" || trimmed == "*.*" || trimmed == "**" {
+			continue
+		}
+		safe = append(safe, line)
+	}
+
+	return strings.Join(safe, "\n") + "\n", nil
 }
