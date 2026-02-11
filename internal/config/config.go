@@ -14,7 +14,11 @@ type Config struct {
 }
 
 func Path() string {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		// fallback to current directory if home is unresolvable (containers, etc.)
+		return ".gt.yaml"
+	}
 	return filepath.Join(home, ".gt.yaml")
 }
 
