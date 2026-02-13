@@ -25,6 +25,12 @@ Vibe coding with AI generates a high volume of changes — dozens of files touch
 
 ## Installation
 
+### Using Homebrew
+
+```bash
+brew update && brew install agentgino/tools/gt
+```
+
 ### From source
 
 ```bash
