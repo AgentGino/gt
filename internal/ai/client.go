@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -24,7 +25,6 @@ func NewClient(apiKey, model string) *Client {
 		apiKey: apiKey,
 		model:  model,
 		httpClient: &http.Client{
-			// no global timeout -- we use per-request context deadlines
 			Transport: &http.Transport{
 				MaxIdleConns:        20,
 				MaxIdleConnsPerHost: 10,
@@ -97,11 +97,12 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-// complete sends a chat completion request with the given timeout.
-func (c *Client) complete(ctx context.Context, timeout time.Duration, messages []chatMessage) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+const (
+	maxRetries     = 3
+	baseRetryDelay = 2 * time.Second
+)
 
+func (c *Client) complete(ctx context.Context, timeout time.Duration, messages []chatMessage) (string, error) {
 	body := chatRequest{
 		Model:    c.model,
 		Messages: messages,
@@ -112,7 +113,49 @@ func (c *Client) complete(ctx context.Context, timeout time.Duration, messages [
 		return "", fmt.Errorf("marshaling request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(jsonBody))
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			delay := time.Duration(float64(baseRetryDelay) * math.Pow(2, float64(attempt-1)))
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+
+		result, err := c.doRequest(ctx, timeout, jsonBody)
+		if err == nil {
+			return result, nil
+		}
+
+		lastErr = err
+
+		if strings.Contains(err.Error(), "rate limited") {
+			continue
+		}
+		if strings.Contains(err.Error(), "5") {
+			continue
+		}
+		if strings.Contains(err.Error(), "no response") {
+			continue
+		}
+
+		return "", err
+	}
+
+	return "", fmt.Errorf("failed after %d attempts: %w", maxRetries+1, lastErr)
+}
+
+func (c *Client) doRequest(ctx context.Context, timeout time.Duration, jsonBody []byte) (string, error) {
+	return c.doRequestWithURL(baseURL+"/chat/completions", timeout, jsonBody)
+}
+
+func (c *Client) doRequestWithURL(url string, timeout time.Duration, jsonBody []byte) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBody))
 	if err != nil {
 		return "", fmt.Errorf("creating request: %w", err)
 	}
@@ -129,7 +172,10 @@ func (c *Client) complete(ctx context.Context, timeout time.Duration, messages [
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return "", fmt.Errorf("rate limited by openrouter — try again in a few seconds")
+		return "", fmt.Errorf("rate limited by openrouter")
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusBadGateway {
+		return "", fmt.Errorf("server error: %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
