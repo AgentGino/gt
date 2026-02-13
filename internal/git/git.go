@@ -20,6 +20,13 @@ func IsRepo() bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
+func IsRepoInDir(dir string) bool {
+	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
 // repoRoot returns the top-level directory of the git repo.
 func repoRoot() (string, error) {
 	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
@@ -299,13 +306,27 @@ func InitRepo() error {
 	return nil
 }
 
+func InitRepoInDir(dir string) error {
+	cmd := exec.Command("git", "init")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git init: %s: %w", string(out), err)
+	}
+	return nil
+}
+
 // HasRemote checks if a remote with the given name exists.
 func HasRemote(name string) bool {
 	cmd := exec.Command("git", "remote", "get-url", name)
 	return cmd.Run() == nil
 }
 
-// AddRemote adds a remote with the given name and URL.
+func HasRemoteInDir(dir, name string) bool {
+	cmd := exec.Command("git", "remote", "get-url", name)
+	cmd.Dir = dir
+	return cmd.Run() == nil
+}
+
 func AddRemote(name, url string) error {
 	cmd := exec.Command("git", "remote", "add", name, url)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -314,9 +335,26 @@ func AddRemote(name, url string) error {
 	return nil
 }
 
-// SetRemoteURL updates an existing remote's URL.
+func AddRemoteInDir(dir, name, url string) error {
+	cmd := exec.Command("git", "remote", "add", name, url)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git remote add: %s: %w", string(out), err)
+	}
+	return nil
+}
+
 func SetRemoteURL(name, url string) error {
 	cmd := exec.Command("git", "remote", "set-url", name, url)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git remote set-url: %s: %w", string(out), err)
+	}
+	return nil
+}
+
+func SetRemoteURLInDir(dir, name, url string) error {
+	cmd := exec.Command("git", "remote", "set-url", name, url)
+	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git remote set-url: %s: %w", string(out), err)
 	}
@@ -330,8 +368,8 @@ func HasGhCLI() bool {
 }
 
 // CreateGhRepo creates a GitHub repo using the gh CLI.
-// Returns the SSH URL of the created repo.
-func CreateGhRepo(name string, private bool) (string, error) {
+// Returns the repo URL (HTTPS or SSH based on useSSH flag).
+func CreateGhRepo(name string, private bool, useSSH bool) (string, error) {
 	args := []string{"repo", "create", name}
 	if private {
 		args = append(args, "--private")
@@ -345,11 +383,8 @@ func CreateGhRepo(name string, private bool) (string, error) {
 		return "", fmt.Errorf("gh repo create: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 
-	// gh prints the HTTPS URL like https://github.com/user/repo
-	// extract it and convert to SSH
 	raw := strings.TrimSpace(string(out))
 
-	// find the URL in the output (may have extra text around it)
 	var httpsURL string
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
@@ -360,20 +395,27 @@ func CreateGhRepo(name string, private bool) (string, error) {
 	}
 
 	if httpsURL != "" {
-		// https://github.com/user/repo -> git@github.com:user/repo.git
 		path := strings.TrimPrefix(httpsURL, "https://github.com/")
 		path = strings.TrimSuffix(path, ".git")
-		return fmt.Sprintf("git@github.com:%s.git", path), nil
+		if useSSH {
+			return fmt.Sprintf("git@github.com:%s.git", path), nil
+		}
+		return fmt.Sprintf("https://github.com/%s.git", path), nil
 	}
 
-	// fallback: build SSH URL from the name
 	if !strings.Contains(name, "/") {
 		user, _ := GhUser()
 		if user != "" {
-			return fmt.Sprintf("git@github.com:%s/%s.git", user, name), nil
+			if useSSH {
+				return fmt.Sprintf("git@github.com:%s/%s.git", user, name), nil
+			}
+			return fmt.Sprintf("https://github.com/%s/%s.git", user, name), nil
 		}
 	}
-	return fmt.Sprintf("git@github.com:%s.git", name), nil
+	if useSSH {
+		return fmt.Sprintf("git@github.com:%s.git", name), nil
+	}
+	return fmt.Sprintf("https://github.com/%s.git", name), nil
 }
 
 // GhUser returns the authenticated GitHub username.
