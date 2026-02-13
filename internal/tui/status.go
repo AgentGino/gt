@@ -65,8 +65,8 @@ var (
 
 // ── model ───────────────────────────────────────────────────────────────
 
-// maxConcurrent limits parallel API requests to avoid rate limits and timeouts.
-const maxConcurrent = 5
+// DefaultMaxConcurrent is used if no config value is provided.
+const DefaultMaxConcurrent = 5
 
 // push mode states
 const (
@@ -99,8 +99,9 @@ type StatusModel struct {
 	quitting    bool
 
 	// concurrency tracking
-	inflight int
-	queue    []int // indices waiting to be sent
+	maxConcurrent int
+	inflight      int
+	queue         []int // indices waiting to be sent
 
 	// gitignore
 	noGitignore      bool
@@ -239,7 +240,12 @@ func waitForWatch(ch <-chan watcher.Event) tea.Cmd {
 
 // ── constructor ─────────────────────────────────────────────────────────
 
-func NewStatusModel(changes []gitpkg.FileChange, client *ai.Client, modelName string, watch bool) StatusModel {
+func NewStatusModel(changes []gitpkg.FileChange, client *ai.Client, modelName string, watch bool, maxConcurrent ...int) StatusModel {
+	concurrency := DefaultMaxConcurrent
+	if len(maxConcurrent) > 0 && maxConcurrent[0] > 0 {
+		concurrency = maxConcurrent[0]
+	}
+
 	files := make([]fileEntry, 0, len(changes))
 	for _, c := range changes {
 		files = append(files, fileEntry{
@@ -249,24 +255,24 @@ func NewStatusModel(changes []gitpkg.FileChange, client *ai.Client, modelName st
 		})
 	}
 
-	// pre-drain: first maxConcurrent items are inflight, rest go to queue
-	inflight := min(maxConcurrent, len(files))
+	inflight := min(concurrency, len(files))
 	queue := make([]int, 0, len(files))
 	for i := inflight; i < len(files); i++ {
 		queue = append(queue, i)
 	}
 
 	m := StatusModel{
-		files:       files,
-		aiClient:    client,
-		branch:      gitpkg.Branch(),
-		modelName:   modelName,
-		width:       100,
-		height:      30,
-		noGitignore: !gitpkg.HasGitignore(),
-		queue:       queue,
-		inflight:    inflight,
-		watching:    watch,
+		files:         files,
+		aiClient:      client,
+		branch:        gitpkg.Branch(),
+		modelName:     modelName,
+		width:         100,
+		height:        30,
+		noGitignore:   !gitpkg.HasGitignore(),
+		queue:         queue,
+		inflight:      inflight,
+		maxConcurrent: concurrency,
+		watching:      watch,
 	}
 
 	// check gh CLI status
@@ -289,7 +295,7 @@ func NewStatusModel(changes []gitpkg.FileChange, client *ai.Client, modelName st
 // drainQueue sends up to maxConcurrent requests from the pending queue.
 func (m *StatusModel) drainQueue() tea.Cmd {
 	var cmds []tea.Cmd
-	for m.inflight < maxConcurrent && len(m.queue) > 0 {
+	for m.inflight < m.maxConcurrent && len(m.queue) > 0 {
 		idx := m.queue[0]
 		m.queue = m.queue[1:]
 		m.inflight++
