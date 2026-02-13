@@ -13,15 +13,26 @@ import (
 	"github.com/himakarreddy/gt/internal/ai"
 	"github.com/himakarreddy/gt/internal/config"
 	gitpkg "github.com/himakarreddy/gt/internal/git"
+	"github.com/himakarreddy/gt/internal/logger"
 	"github.com/himakarreddy/gt/internal/tui"
 )
 
+var Version = "dev"
+
 func main() {
+	var verbose bool
 	rootCmd := &cobra.Command{
-		Use:   "gt",
-		Short: "AI-powered git commit tool",
-		Long:  "gt uses AI via OpenRouter to generate per-file commit messages with a TUI interface.",
+		Use:     "gt",
+		Short:   "AI-powered git commit tool",
+		Long:    "gt uses AI via OpenRouter to generate per-file commit messages with a TUI interface.",
+		Version: Version,
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			verbose, _ = cmd.Flags().GetBool("verbose")
+			logger.Init(verbose)
+		},
 	}
+
+	rootCmd.PersistentFlags().BoolP("verbose", "v", false, "Enable verbose logging")
 
 	rootCmd.AddCommand(setupCmd(), initCmd(), statusCmd(), modelsCmd())
 
@@ -29,9 +40,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// ── gt setup ────────────────────────────────────────────────────────────
-// Configure OpenRouter API key and select a model.
 
 func setupCmd() *cobra.Command {
 	return &cobra.Command{
@@ -87,101 +95,150 @@ func setupCmd() *cobra.Command {
 	}
 }
 
-// ── gt init ─────────────────────────────────────────────────────────────
-// Initialize git repo + create GitHub repo + add remote.
-
 func initCmd() *cobra.Command {
 	var repoName string
 	var public bool
+	var useSSH bool
 
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Initialize git repo and create a GitHub remote",
-		Long: `Initialize a git repository in the current directory and optionally
-create a private GitHub repository using the gh CLI.
+		Short: "Initialize git repo and optionally create a GitHub remote",
+		Long: `Initialize a git repository and optionally create a GitHub repository.
 
 Examples:
-  gt init -r my-project          # create private repo "my-project"
-  gt init -r org/my-project      # create under an org
-  gt init -r my-project --public # create public repo
-  gt init                        # just init git, no remote`,
+  gt init                    # just git init in current folder
+  gt init -r .               # git init + create GitHub repo with current folder name
+  gt init -r my-project      # create new folder 'my-project', git init, create GitHub repo
+  gt init -r org/my-project  # create under an organization
+  gt init -r . --public      # create public repo (default: private)
+  gt init -r . --ssh         # use SSH URL instead of HTTPS`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// 1. git init
-			if gitpkg.IsRepo() {
-				fmt.Println("  git repo already initialized")
-			} else {
-				if err := gitpkg.InitRepo(); err != nil {
-					return err
+			if repoName != "" && repoName != "." {
+				if strings.Contains(repoName, "..") {
+					return fmt.Errorf("invalid repo name: '..' not allowed")
 				}
-				fmt.Println("  initialized git repository")
+				if strings.HasPrefix(repoName, "/") || strings.HasSuffix(repoName, "/") {
+					return fmt.Errorf("invalid repo name: cannot start or end with '/'")
+				}
+				if strings.Contains(repoName, " ") {
+					return fmt.Errorf("invalid repo name: spaces not allowed")
+				}
+				invalidChars := []string{"\\", "\"", "'", "&", "!", "@", "#", "$", "%", "^", "*", "(", ")", "+", "=", "{", "}", "[", "]", "|", ";", ":", "<", ">", "?", "~", "`"}
+				for _, c := range invalidChars {
+					if strings.Contains(repoName, c) {
+						return fmt.Errorf("invalid repo name: character '%s' not allowed", c)
+					}
+				}
 			}
 
-			// if no repo name, we're done
+			targetDir := "."
+			actualRepoName := repoName
+
 			if repoName == "" {
-				fmt.Println("\n  tip: use -r <name> to create a GitHub repo")
+				if err := gitInitInDir(".", "current folder"); err != nil {
+					return err
+				}
+				fmt.Println("\n  tip: use -r . to create a GitHub repo with current folder name")
+				fmt.Println("       use -r <name> to create a new folder with GitHub repo")
 				return nil
 			}
 
-			// 2. check gh CLI
+			if repoName == "." {
+				cwd, err := os.Getwd()
+				if err != nil {
+					return fmt.Errorf("getting current directory: %w", err)
+				}
+				actualRepoName = filepath.Base(cwd)
+				targetDir = "."
+			} else if !strings.Contains(repoName, "/") {
+				if _, err := os.Stat(repoName); os.IsNotExist(err) {
+					if err := os.MkdirAll(repoName, 0755); err != nil {
+						return fmt.Errorf("creating directory %s: %w", repoName, err)
+					}
+					targetDir = repoName
+				} else {
+					targetDir = repoName
+				}
+			} else {
+				parts := strings.SplitN(repoName, "/", 2)
+				localName := parts[1]
+				if _, err := os.Stat(localName); os.IsNotExist(err) {
+					if err := os.MkdirAll(localName, 0755); err != nil {
+						return fmt.Errorf("creating directory %s: %w", localName, err)
+					}
+				}
+				targetDir = localName
+			}
+
+			absPath, err := filepath.Abs(targetDir)
+			if err != nil {
+				return fmt.Errorf("resolving path: %w", err)
+			}
+
+			if err := gitInitInDir(targetDir, filepath.Base(absPath)); err != nil {
+				return err
+			}
+
 			if !gitpkg.HasGhCLI() {
 				return fmt.Errorf("GitHub CLI (gh) is not installed or not authenticated\n  install: https://cli.github.com\n  then run: gh auth login")
 			}
 
-			// 3. create GitHub repo
 			visibility := "private"
 			if public {
 				visibility = "public"
 			}
-			fmt.Printf("  creating %s GitHub repo: %s\n", visibility, repoName)
+			fmt.Printf("  creating %s GitHub repo: %s\n", visibility, actualRepoName)
 
-			repoURL, err := gitpkg.CreateGhRepo(repoName, !public)
+			repoURL, err := gitpkg.CreateGhRepo(actualRepoName, !public, useSSH)
 			if err != nil {
 				return err
 			}
 
-			// normalize URL — make sure we have an SSH URL for the remote
-			if repoURL == "" {
-				// shouldn't happen but safety
-				if filepath.Base(repoName) == repoName {
-					repoURL = fmt.Sprintf("git@github.com:%s/%s.git", getGhUser(), repoName)
-				} else {
-					repoURL = fmt.Sprintf("git@github.com:%s.git", repoName)
-				}
-			}
-
-			// 4. add/update origin remote
-			if gitpkg.HasRemote("origin") {
-				if err := gitpkg.SetRemoteURL("origin", repoURL); err != nil {
+			if gitpkg.HasRemoteInDir(targetDir, "origin") {
+				if err := gitpkg.SetRemoteURLInDir(targetDir, "origin", repoURL); err != nil {
 					return err
 				}
 				fmt.Printf("  updated origin → %s\n", repoURL)
 			} else {
-				if err := gitpkg.AddRemote("origin", repoURL); err != nil {
+				if err := gitpkg.AddRemoteInDir(targetDir, "origin", repoURL); err != nil {
 					return err
 				}
 				fmt.Printf("  added origin → %s\n", repoURL)
 			}
 
-			fmt.Println("\n  ready! use 'gt setup' to configure AI, then 'gt status' to start committing")
+			if targetDir != "." {
+				fmt.Printf("\n  cd %s && gt setup\n", targetDir)
+			} else {
+				fmt.Println("\n  ready! run 'gt setup' to configure AI, then 'gt status' to start committing")
+			}
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVarP(&repoName, "repo", "r", "", "GitHub repo name (e.g. my-project or org/my-project)")
+	cmd.Flags().StringVarP(&repoName, "repo", "r", "", "GitHub repo name: '.' for current folder, or 'name'/'org/name' for new folder")
 	cmd.Flags().BoolVar(&public, "public", false, "Create a public repo (default: private)")
+	cmd.Flags().BoolVar(&useSSH, "ssh", false, "Use SSH URL instead of HTTPS (default: HTTPS)")
 
 	return cmd
 }
 
-func getGhUser() string {
-	out, err := gitpkg.GhUser()
+func gitInitInDir(dir, displayName string) error {
+	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return "unknown"
+		return fmt.Errorf("resolving directory: %w", err)
 	}
-	return out
-}
 
-// ── gt status ───────────────────────────────────────────────────────────
+	if gitpkg.IsRepoInDir(absDir) {
+		fmt.Printf("  git repo already initialized in %s\n", displayName)
+		return nil
+	}
+
+	if err := gitpkg.InitRepoInDir(absDir); err != nil {
+		return err
+	}
+	fmt.Printf("  initialized git repository in %s\n", displayName)
+	return nil
+}
 
 func statusCmd() *cobra.Command {
 	var watchMode bool
@@ -215,7 +272,7 @@ func statusCmd() *cobra.Command {
 			}
 
 			client := ai.NewClient(cfg.APIKey, cfg.Model)
-			statusModel := tui.NewStatusModel(changes, client, cfg.Model, watchMode)
+			statusModel := tui.NewStatusModel(changes, client, cfg.Model, watchMode, cfg.MaxConcurrent)
 
 			p := tea.NewProgram(statusModel)
 			if _, err := p.Run(); err != nil {
@@ -230,8 +287,6 @@ func statusCmd() *cobra.Command {
 
 	return cmd
 }
-
-// ── gt models ───────────────────────────────────────────────────────────
 
 func modelsCmd() *cobra.Command {
 	return &cobra.Command{
