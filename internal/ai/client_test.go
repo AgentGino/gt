@@ -107,7 +107,7 @@ func TestDoRequest_RateLimit(t *testing.T) {
 	c.httpClient = server.Client()
 
 	body := []byte(`{"model":"test","messages":[]}`)
-	_, err := c.doRequestWithURL(server.URL+"/chat/completions", 5*time.Second, body)
+	_, err := c.doRequestWithURL(context.Background(), server.URL+"/chat/completions", 5*time.Second, body)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rate limited")
 }
@@ -134,7 +134,7 @@ func TestDoRequest_Success(t *testing.T) {
 	c.httpClient = server.Client()
 
 	body := []byte(`{"model":"test","messages":[]}`)
-	result, err := c.doRequestWithURL(server.URL+"/chat/completions", 5*time.Second, body)
+	result, err := c.doRequestWithURL(context.Background(), server.URL+"/chat/completions", 5*time.Second, body)
 	require.NoError(t, err)
 	assert.Equal(t, "feat(test): add unit tests", result)
 }
@@ -151,7 +151,7 @@ func TestDoRequest_EmptyChoices(t *testing.T) {
 	c.httpClient = server.Client()
 
 	body := []byte(`{"model":"test","messages":[]}`)
-	_, err := c.doRequestWithURL(server.URL+"/chat/completions", 5*time.Second, body)
+	_, err := c.doRequestWithURL(context.Background(), server.URL+"/chat/completions", 5*time.Second, body)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no response")
 }
@@ -167,7 +167,25 @@ func TestDoRequest_ServerError(t *testing.T) {
 	c.httpClient = server.Client()
 
 	body := []byte(`{"model":"test","messages":[]}`)
-	_, err := c.doRequestWithURL(server.URL+"/chat/completions", 5*time.Second, body)
+	_, err := c.doRequestWithURL(context.Background(), server.URL+"/chat/completions", 5*time.Second, body)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "server error")
+}
+
+func TestDoRequest_UsesCallerContextCancellation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	c := NewClient("test-key", "test-model")
+	c.httpClient = server.Client()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	body := []byte(`{"model":"test","messages":[]}`)
+	_, err := c.doRequestWithURL(ctx, server.URL+"/chat/completions", 5*time.Second, body)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
 }

@@ -18,7 +18,7 @@ Vibe coding with AI generates a high volume of changes — dozens of files touch
 
 | Dependency                                           | Required | Notes                                                        |
 | ---------------------------------------------------- | -------- | ------------------------------------------------------------ |
-| **Go 1.21+**                                   | Yes      | For building from source                                     |
+| **Go 1.25+**                                   | Yes      | For building from source                                     |
 | **Git**                                        | Yes      | Core dependency                                              |
 | **[OpenRouter](https://openrouter.ai) API key**   | Yes      | Sign up and grab a key from the dashboard                    |
 | **[GitHub CLI (`gh`)](https://cli.github.com)** | Optional | Required for push (`p`) and repo creation (`gt init -r`) |
@@ -48,7 +48,7 @@ sudo mv gt /usr/local/bin/
 ### With `go install`
 
 ```bash
-go install github.com/himakarreddy/gt/cmd/gt@latest
+go install github.com/agentgino/gt/cmd/gt@latest
 ```
 
 This installs `gt` to `$GOPATH/bin` (or `$HOME/go/bin` if `$GOPATH` is not set). Make sure that directory is in your `$PATH`.

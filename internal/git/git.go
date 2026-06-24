@@ -272,7 +272,16 @@ func CommitFiles(files []string, message string) error {
 	if err := Add(files...); err != nil {
 		return err
 	}
-	return Commit(message)
+
+	root := RepoRoot()
+	args := []string{"commit", "--only", "-m", message, "--"}
+	args = append(args, files...)
+	cmd := exec.Command("git", args...)
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git commit: %s: %w", string(out), err)
+	}
+	return nil
 }
 
 func StatusLabel(status string) string {

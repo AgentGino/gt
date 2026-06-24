@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/agentgino/gt/internal/ai"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/himakarreddy/gt/internal/ai"
 )
 
 var (

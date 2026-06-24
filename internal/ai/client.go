@@ -148,11 +148,11 @@ func (c *Client) complete(ctx context.Context, timeout time.Duration, messages [
 }
 
 func (c *Client) doRequest(ctx context.Context, timeout time.Duration, jsonBody []byte) (string, error) {
-	return c.doRequestWithURL(baseURL+"/chat/completions", timeout, jsonBody)
+	return c.doRequestWithURL(ctx, baseURL+"/chat/completions", timeout, jsonBody)
 }
 
-func (c *Client) doRequestWithURL(url string, timeout time.Duration, jsonBody []byte) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func (c *Client) doRequestWithURL(ctx context.Context, url string, timeout time.Duration, jsonBody []byte) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBody))
@@ -165,7 +165,7 @@ func (c *Client) doRequestWithURL(url string, timeout time.Duration, jsonBody []
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("request timed out after %s", timeout)
+			return "", ctx.Err()
 		}
 		return "", fmt.Errorf("calling openrouter: %w", err)
 	}

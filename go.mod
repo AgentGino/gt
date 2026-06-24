@@ -1,4 +1,4 @@
-module github.com/himakarreddy/gt
+module github.com/agentgino/gt
 
 go 1.25.6
 

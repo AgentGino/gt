@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/agentgino/gt/internal/ai"
+	gitpkg "github.com/agentgino/gt/internal/git"
+	"github.com/agentgino/gt/internal/watcher"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/himakarreddy/gt/internal/ai"
-	gitpkg "github.com/himakarreddy/gt/internal/git"
-	"github.com/himakarreddy/gt/internal/watcher"
 )
 
 // ── styles ──────────────────────────────────────────────────────────────

@@ -28,7 +28,7 @@ vet:
 	go vet ./...
 
 lint: fmt vet
-	@which golangci-lint > /dev/null 2>&1 || echo "install golangci-lint: https://golangci-lint.run/usage/install/"
+	@which golangci-lint > /dev/null 2>&1 || { echo "install golangci-lint: https://golangci-lint.run/usage/install/"; exit 1; }
 	golangci-lint run ./...
 
 clean:

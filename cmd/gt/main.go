@@ -10,11 +10,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
-	"github.com/himakarreddy/gt/internal/ai"
-	"github.com/himakarreddy/gt/internal/config"
-	gitpkg "github.com/himakarreddy/gt/internal/git"
-	"github.com/himakarreddy/gt/internal/logger"
-	"github.com/himakarreddy/gt/internal/tui"
+	"github.com/agentgino/gt/internal/ai"
+	"github.com/agentgino/gt/internal/config"
+	gitpkg "github.com/agentgino/gt/internal/git"
+	"github.com/agentgino/gt/internal/logger"
+	"github.com/agentgino/gt/internal/tui"
 )
 
 var Version = "dev"
@@ -131,6 +131,10 @@ Examples:
 				}
 			}
 
+			if repoName != "" && !gitpkg.HasGhCLI() {
+				return fmt.Errorf("GitHub CLI (gh) is not installed or not authenticated\n  install: https://cli.github.com\n  then run: gh auth login")
+			}
+
 			targetDir := "."
 			actualRepoName := repoName
 
@@ -177,10 +181,6 @@ Examples:
 
 			if err := gitInitInDir(targetDir, filepath.Base(absPath)); err != nil {
 				return err
-			}
-
-			if !gitpkg.HasGhCLI() {
-				return fmt.Errorf("GitHub CLI (gh) is not installed or not authenticated\n  install: https://cli.github.com\n  then run: gh auth login")
 			}
 
 			visibility := "private"
